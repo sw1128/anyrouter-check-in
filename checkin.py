@@ -324,19 +324,31 @@ def format_check_in_notification(detail: dict) -> str:
 	"""格式化签到通知消息"""
 	parts = [f'【{detail["name"]}】', f'💵 当前余额: ${detail["after_quota"]:.2f}']
 
-	has_reward = detail['check_in_reward'] != 0
-	has_usage = detail['usage_increase'] != 0
+	check_in_reward = detail.get('check_in_reward')
+	usage_increase = detail.get('usage_increase')
+	balance_change = detail.get('balance_change')
+
+	# 取不到签到前余额时，退化为只报告当前余额与签到状态
+	if check_in_reward is None or usage_increase is None or balance_change is None:
+		if detail.get('checked_in') is True:
+			parts.append('✅ 今日已签到')
+		else:
+			parts.append('ℹ️ 未取到签到前余额，无法计算收益')
+		return ' '.join(parts)
+
+	has_reward = check_in_reward != 0
+	has_usage = usage_increase != 0
 
 	if has_reward:
-		parts.append(f'🎁 签到获得: +${detail["check_in_reward"]:.2f}')
+		parts.append(f'🎁 签到获得: +${check_in_reward:.2f}')
 
 	if has_usage:
-		parts.append(f'📉 期间消耗: ${detail["usage_increase"]:.2f}')
+		parts.append(f'📉 期间消耗: ${usage_increase:.2f}')
 
-	if detail['balance_change'] != 0 and not has_reward:
-		change_symbol = '+' if detail['balance_change'] > 0 else ''
-		change_emoji = '📈' if detail['balance_change'] > 0 else '📉'
-		parts.append(f'{change_emoji} 余额变化: {change_symbol}${detail["balance_change"]:.2f}')
+	if balance_change != 0 and not has_reward:
+		change_symbol = '+' if balance_change > 0 else ''
+		change_emoji = '📈' if balance_change > 0 else '📉'
+		parts.append(f'{change_emoji} 余额变化: {change_symbol}${balance_change:.2f}')
 
 	if not has_reward and not has_usage:
 		parts.append('ℹ️ 今日已签到，无变化')
@@ -545,10 +557,7 @@ async def main():
 			if success:
 				success_count += 1
 
-			should_notify_this_account = new_api_checkin is not None and new_api_checkin.state in (
-				'awarded',
-				'confirmed',
-			)
+			should_notify_this_account = False
 
 			if not success:
 				should_notify_this_account = True
@@ -569,9 +578,12 @@ async def main():
 					total_before = before_quota + before_used
 					total_after = after_quota + after_used
 
-					check_in_reward = 0 if new_api_checkin else total_after - total_before
-					usage_increase = after_used - before_used
-					balance_change = after_quota - before_quota
+					if new_api_checkin and new_api_checkin.quota_awarded is not None:
+						check_in_reward = round(new_api_checkin.quota_awarded / 500000, 2)
+					else:
+						check_in_reward = round(total_after - total_before, 2)
+					usage_increase = round(after_used - before_used, 2)
+					balance_change = round(after_quota - before_quota, 2)
 
 					account_check_in_details[account_key] = {
 						'name': account.get_display_name(i),
@@ -582,6 +594,15 @@ async def main():
 						'check_in_reward': check_in_reward,
 						'usage_increase': usage_increase,
 						'balance_change': balance_change,
+						'checked_in': bool(new_api_checkin and new_api_checkin.success),
+						'success': success,
+					}
+				else:
+					account_check_in_details[account_key] = {
+						'name': account.get_display_name(i),
+						'after_quota': current_quota,
+						'after_used': current_used,
+						'checked_in': bool(new_api_checkin and new_api_checkin.success),
 						'success': success,
 					}
 
@@ -594,7 +615,9 @@ async def main():
 				if user_info_after and user_info_after.get('success'):
 					account_result += f'\n{user_info_after["display"]}'
 				elif user_info_after:
-					account_result += f'\n{user_info_after.get("error", "Unknown error")}'
+					error_msg = user_info_after.get('error', 'Unknown error')
+					if not new_api_checkin or error_msg not in new_api_checkin.message:
+						account_result += f'\n{error_msg}'
 				notification_content.append(account_result)
 				notified_accounts.add(account_name)
 
